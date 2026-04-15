@@ -1,4 +1,7 @@
-import stripe
+import hashlib
+import hmac
+
+import razorpay
 from django.conf import settings
 from django.db.models import Count, Sum
 from rest_framework import generics, permissions, status
@@ -10,8 +13,6 @@ from rest_framework.views import APIView
 from .models import Booking, BookingStatus, Session
 from .permissions import IsCreator, IsCreatorOwnerOrReadOnly
 from .serializers import BookingSerializer, SessionSerializer
-
-stripe.api_key = settings.STRIPE_SECRET_KEY
 
 
 class SessionListCreateView(generics.ListCreateAPIView):
@@ -95,40 +96,102 @@ class CreatorDashboardView(APIView):
         return Response(data)
 
 
-class CreateCheckoutSessionView(APIView):
+class CreateRazorpayOrderView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request: Request) -> Response:
-        if not settings.STRIPE_SECRET_KEY:
-            return Response({"detail": "Stripe not configured"}, status=status.HTTP_400_BAD_REQUEST)
+        if not settings.RAZORPAY_KEY_ID or not settings.RAZORPAY_KEY_SECRET:
+            return Response({"detail": "Razorpay not configured"}, status=status.HTTP_400_BAD_REQUEST)
 
         session_id = request.data.get("session_id")
-        frontend_url = request.data.get("frontend_url", "http://localhost:3000")
 
         try:
             market_session = Session.objects.get(id=session_id, is_active=True)
         except Session.DoesNotExist:
             return Response({"detail": "Session not found"}, status=status.HTTP_404_NOT_FOUND)
 
-        checkout = stripe.checkout.Session.create(
-            payment_method_types=["card"],
-            line_items=[
-                {
-                    "price_data": {
-                        "currency": "usd",
-                        "product_data": {"name": market_session.title},
-                        "unit_amount": market_session.price_cents,
-                    },
-                    "quantity": 1,
-                }
-            ],
-            mode="payment",
-            success_url=f"{frontend_url}/dashboard?payment=success",
-            cancel_url=f"{frontend_url}/sessions?id={market_session.id}&payment=cancel",
-            metadata={
-                "session_id": str(market_session.id),
-                "user_id": str(request.user.id),
-            },
+        booking, _ = Booking.objects.get_or_create(
+            user=request.user,
+            session=market_session,
+            defaults={"status": BookingStatus.ACTIVE},
         )
 
-        return Response({"checkout_url": checkout.url}, status=status.HTTP_201_CREATED)
+        try:
+            client = razorpay.Client(auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET))
+            order = client.order.create(
+                {
+                    "amount": market_session.price_cents,
+                    "currency": "INR",
+                    "receipt": f"booking_{booking.id}_{market_session.id}",
+                    "payment_capture": 1,
+                    "notes": {
+                        "booking_id": str(booking.id),
+                        "session_id": str(market_session.id),
+                        "user_id": str(request.user.id),
+                    },
+                }
+            )
+        except Exception:
+            return Response({"detail": "Failed to create Razorpay order"}, status=status.HTTP_502_BAD_GATEWAY)
+
+        return Response(
+            {
+                "order_id": order["id"],
+                "amount": order["amount"],
+                "currency": order["currency"],
+                "key_id": settings.RAZORPAY_KEY_ID,
+                "booking_id": booking.id,
+                "name": "Ahoum SpiritualTech Sessions",
+                "description": market_session.title,
+                "prefill": {
+                    "name": request.user.get_full_name() or request.user.username,
+                    "email": request.user.email or "",
+                },
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class VerifyRazorpayPaymentView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request: Request) -> Response:
+        required = ["razorpay_order_id", "razorpay_payment_id", "razorpay_signature", "booking_id"]
+        missing = [field for field in required if not request.data.get(field)]
+        if missing:
+            return Response({"detail": f"Missing fields: {', '.join(missing)}"}, status=status.HTTP_400_BAD_REQUEST)
+
+        booking_id = request.data["booking_id"]
+        order_id = request.data["razorpay_order_id"]
+        payment_id = request.data["razorpay_payment_id"]
+        signature = request.data["razorpay_signature"]
+
+        try:
+            booking = Booking.objects.get(id=booking_id, user=request.user)
+        except Booking.DoesNotExist:
+            return Response({"detail": "Booking not found"}, status=status.HTTP_404_NOT_FOUND)
+
+        payload = f"{order_id}|{payment_id}".encode()
+        generated_signature = hmac.new(
+            settings.RAZORPAY_KEY_SECRET.encode(),
+            payload,
+            hashlib.sha256,
+        ).hexdigest()
+
+        if not hmac.compare_digest(generated_signature, signature):
+            return Response({"detail": "Invalid payment signature"}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            client = razorpay.Client(auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET))
+            order = client.order.fetch(order_id)
+        except Exception:
+            return Response({"detail": "Failed to validate payment order"}, status=status.HTTP_502_BAD_GATEWAY)
+        order_booking_id = (order.get("notes") or {}).get("booking_id")
+        if str(order_booking_id) != str(booking.id):
+            return Response({"detail": "Payment order does not match booking"}, status=status.HTTP_400_BAD_REQUEST)
+
+        booking.paid = True
+        booking.payment_reference = payment_id
+        booking.save(update_fields=["paid", "payment_reference"])
+
+        return Response({"detail": "Payment verified", "booking_id": booking.id}, status=status.HTTP_200_OK)

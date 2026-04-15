@@ -36,8 +36,8 @@ class BookingSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Booking
-        fields = ["id", "session", "session_id", "status", "paid", "stripe_payment_intent", "created_at"]
-        read_only_fields = ["id", "status", "paid", "stripe_payment_intent", "created_at"]
+        fields = ["id", "session", "session_id", "status", "paid", "payment_reference", "created_at"]
+        read_only_fields = ["id", "status", "paid", "payment_reference", "created_at"]
 
     def validate_session_id(self, session):
         if not session.is_active:

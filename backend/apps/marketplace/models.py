@@ -33,7 +33,7 @@ class Booking(models.Model):
     session = models.ForeignKey(Session, on_delete=models.CASCADE, related_name="bookings")
     status = models.CharField(max_length=16, choices=BookingStatus.choices, default=BookingStatus.ACTIVE)
     paid = models.BooleanField(default=False)
-    stripe_payment_intent = models.CharField(max_length=255, blank=True, null=True)
+    payment_reference = models.CharField(max_length=255, blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

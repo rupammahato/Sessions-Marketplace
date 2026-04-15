@@ -19,12 +19,40 @@ export function fetchCreatorBookings() {
   return apiRequest<BookingEntity[]>("/bookings/", { auth: true });
 }
 
-export function createStripeCheckout(sessionId: number, frontendUrl: string) {
-  return apiRequest<{ checkout_url: string }>("/payments/checkout/", {
+export function createRazorpayOrder(sessionId: number) {
+  return apiRequest<{
+    order_id: string;
+    amount: number;
+    currency: string;
+    key_id: string;
+    booking_id: number;
+    name: string;
+    description: string;
+    prefill: {
+      name: string;
+      email: string;
+    };
+  }>("/payments/razorpay/order/", {
     method: "POST",
     auth: true,
-    body: JSON.stringify({ session_id: sessionId, frontend_url: frontendUrl }),
+    body: JSON.stringify({ session_id: sessionId }),
   });
+}
+
+export function verifyRazorpayPayment(payload: {
+  booking_id: number;
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}) {
+  return apiRequest<{ detail: string; booking_id: number }>(
+    "/payments/razorpay/verify/",
+    {
+      method: "POST",
+      auth: true,
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export function fetchCreatorDashboard() {

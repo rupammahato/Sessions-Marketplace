@@ -31,6 +31,6 @@ export interface BookingEntity {
   session: SessionEntity;
   status: "active" | "canceled" | "completed";
   paid: boolean;
-  stripe_payment_intent?: string | null;
+  payment_reference?: string | null;
   created_at: string;
 }
